@@ -19,6 +19,8 @@ This defensive DevSecOps lab compares intentionally insecure Docker and Kubernet
 
 ## Run it
 
+Keep JSON reports and Dockerfile-like output names outside the target directory so a later scan cannot mistake them for inputs. Input collisions and write errors return status 2.
+
 Python 3.10 or later is required. There are no runtime dependencies.
 
 ```bash

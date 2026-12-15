@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
+import stat
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -243,7 +245,7 @@ def _validate_scan_path(path: Path, root: Path) -> None:
         raise PolicyInputError(f"scan path escapes target directory: {path}") from exc
 
 
-def scan_directory(root: Path) -> tuple[Finding, ...]:
+def scan_directory(root: Path, *, inputs: list[Path] | None = None) -> tuple[Finding, ...]:
     requested_root = root.absolute()
     if root.is_symlink() or requested_root != root.resolve():
         raise PolicyInputError(f"scan target must not be a symbolic link or junction: {root}")
@@ -256,9 +258,13 @@ def scan_directory(root: Path) -> tuple[Finding, ...]:
     for path in sorted(root.rglob("Dockerfile*")):
         if path.is_file():
             _validate_scan_path(path, root)
+            if inputs is not None:
+                inputs.append(path)
             findings.extend(scan_dockerfile(path, root))
     for path in sorted(root.rglob("*.json")):
         _validate_scan_path(path, root)
+        if inputs is not None:
+            inputs.append(path)
         document = load_json(path)
         artifact = path.relative_to(root).as_posix()
         kind = document.get("kind")
@@ -321,17 +327,45 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_report(path: Path, content: str, inputs: Iterable[Path]) -> None:
+    """Check the opened destination before truncation, including hard-link aliases."""
+    protected = [source.stat() for source in inputs]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(
+        path, "w", encoding="utf-8",
+        opener=lambda name, flags: os.open(name, flags & ~os.O_TRUNC),
+    ) as stream:
+        info = os.fstat(stream.fileno())
+        if any(os.path.samestat(info, source) for source in protected):
+            raise ValueError("report must not overwrite an input file")
+        if stat.S_ISREG(info.st_mode):
+            stream.truncate(0)
+        stream.write(content)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        findings = scan_directory(args.target)
+        inputs: list[Path] = []
+        findings = scan_directory(args.target, inputs=inputs)
     except PolicyInputError as exc:
         print(f"Error: {exc}")
         return 2
     content = render_json(findings) if args.format == "json" else render_report(findings, args.target.name)
     if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(content, encoding="utf-8")
+        try:
+            dest = args.output.resolve()
+            root = args.target.resolve()
+            if dest.is_relative_to(root):
+                # The JSON scan also visits matching directories. Do not create
+                # an output parent that the next scan will try to parse.
+                relative = dest.relative_to(root)
+                if dest.match("Dockerfile*") or any(Path(part).match("*.json") for part in relative.parts):
+                    raise ValueError("keep report files matching input patterns outside the scan tree")
+            _write_report(dest, content, inputs)
+        except (OSError, ValueError) as exc:
+            print(f"Error: {exc}")
+            return 2
     else:
         print(content)
     return 1 if args.fail_on_findings and findings else 0
