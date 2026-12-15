@@ -355,11 +355,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.output:
         try:
             dest = args.output.resolve()
-            if dest.is_relative_to(args.target.resolve()) and (
-                dest.match("Dockerfile*") or dest.match("*.json")
-            ):
-                raise ValueError("keep report files matching input patterns outside the scan tree")
-            _write_report(args.output, content, inputs)
+            root = args.target.resolve()
+            if dest.is_relative_to(root):
+                # The JSON scan also visits matching directories. Do not create
+                # an output parent that the next scan will try to parse.
+                relative = dest.relative_to(root)
+                if dest.match("Dockerfile*") or any(Path(part).match("*.json") for part in relative.parts):
+                    raise ValueError("keep report files matching input patterns outside the scan tree")
+            _write_report(dest, content, inputs)
         except (OSError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2

@@ -33,6 +33,16 @@ class OutputSafetyTests(unittest.TestCase):
     def assert_preserved(self):
         self.assertEqual([path.read_bytes() for path in self.sources], self.original)
 
+    def test_output_parent_does_not_break_the_next_scan(self):
+        scanned = self.sources[0].parent
+        before = app.scan_directory(scanned)
+        dest = scanned / "results.json" / "summary.md"
+        self.assertEqual(self.invoke(dest), 2)
+        self.assertFalse(dest.parent.exists())
+        self.assertEqual(app.scan_directory(scanned), before)
+        self.assertEqual(self.invoke(scanned / "reports" / "summary.md"), 0)
+        self.assertEqual(app.scan_directory(scanned), before)
+
     def test_direct_and_parent_aliases(self):
         for source in self.sources:
             nested = source.parent / "nested"
